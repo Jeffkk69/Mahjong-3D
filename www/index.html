@@ -517,15 +517,40 @@ function updateRem(){
   S.rem={cx:(mnx+mxx)/2,cy:(mny+mxy)/2,bw:(mxx-mnx)*UX,bh:(mxy-mny)*UY,zmax:mz};
   cam.tox=(S.rem.cx-S.cx)*UX;cam.toy=(S.rem.cy-S.cy)*UY;
 }
+/* Exact on-screen bounds of the remaining tiles, relative to the camera origin */
+const PERSP=2600;
+function projBounds(yaw,tilt,s,ox,oy){
+  const ry=yaw*Math.PI/180,rx=tilt*Math.PI/180,cy=Math.cos(ry),sy=Math.sin(ry),cx=Math.cos(rx),sx=Math.sin(rx);
+  let x0=1e9,x1=-1e9,y0=1e9,y1=-1e9;
+  for(const t of S.tiles){
+    if(!t.alive)continue;
+    const l=px(t),u=py(t),n=t.z*D;
+    for(let i=0;i<8;i++){
+      const x=((i&1?l+TW:l)-ox)*s,y=((i&2?u+TH:u)-oy)*s,z=(i&4?n+D:n)*s;
+      const X=x*cy-y*sy,Yr=x*sy+y*cy,Y=Yr*cx-z*sx,f=PERSP/Math.max(200,PERSP-(Yr*sx+z*cx));
+      x0=Math.min(x0,X*f);x1=Math.max(x1,X*f);y0=Math.min(y0,Y*f);y1=Math.max(y1,Y*f);
+    }
+  }
+  return{x0,x1,y0,y1};
+}
+function viewArea(){
+  const top=$('#hud').getBoundingClientRect().bottom,bot=$('#bar').getBoundingClientRect().top;
+  return{w:VW-20,h:bot-top-16,cx:VW/2,cy:(top+bot)/2};
+}
+/* Largest scale at which every tile stays between the top bar and the buttons */
+function fitScale(yaw,tilt,ox,oy){
+  const a=viewArea();let lo=.02,hi=8;
+  for(let i=0;i<20;i++){
+    const m=(lo+hi)/2,b=projBounds(yaw,tilt,m,ox,oy);
+    if(b.x1-b.x0<=a.w&&b.y1-b.y0<=a.h)lo=m;else hi=m;
+  }
+  return lo*.97;
+}
 function fit(){
-  if(!S.tiles.length)return;
-  const hudH=$('#hud').offsetHeight,barH=$('#bar').offsetHeight,availW=VW-8,availH=VH-hudH-barH+6;
-  const b=S.rem||S.bounds,tr=cam.ttilt*Math.PI/180,lift=(b.zmax+1)*D;
-  const projH=b.bh*Math.cos(tr)+lift*Math.sin(tr)+10;
-  const raw=Math.min(availW/(b.bw+8),availH/projH);cam.raw=raw;
+  if(!S.tiles.length||!S.tiles.some(t=>t.alive))return;
+  const raw=fitScale(cam.tyaw,cam.ttilt,cam.tox,cam.toy);cam.raw=raw;
   const cap=S.fullScale?S.fullScale*2.4:1e9;
   cam.tscale=Math.min(raw,cap)*cam.tzoom;
-  cam.baseTop=hudH-3+availH/2;
   if(!cam.scale)cam.scale=cam.tscale;
 }
 
@@ -672,7 +697,7 @@ const dist=()=>{const a=[...ptrs.values()];return Math.hypot(a[0].x-a[1].x,a[0].
 stage.addEventListener('pointerdown',e=>{audioInit();try{stage.setPointerCapture(e.pointerId)}catch(_){}ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY,sx:e.clientX,sy:e.clientY,moved:false,target:e.target});if(ptrs.size===2)pinch={d:dist(),z:cam.tzoom}});
 stage.addEventListener('pointermove',e=>{
   const p=ptrs.get(e.pointerId);if(!p)return;const dx=e.clientX-p.x,dy=e.clientY-p.y;p.x=e.clientX;p.y=e.clientY;
-  if(ptrs.size===2&&pinch){cam.tzoom=Math.max(.5,Math.min(2.2,pinch.z*dist()/pinch.d));p.moved=true;fit();return}
+  if(ptrs.size===2&&pinch){cam.tzoom=Math.max(.5,Math.min(1,pinch.z*dist()/pinch.d));p.moved=true;fit();return}
   if(!p.moved&&Math.hypot(p.x-p.sx,p.y-p.sy)>8)p.moved=true;
   if(p.moved&&ptrs.size===1){dragging=true;cam.tyaw=Math.max(-65,Math.min(65,cam.tyaw+dx*.3));cam.ttilt=Math.max(8,Math.min(85,cam.ttilt+dy*.2));fit()}
 });
@@ -682,7 +707,7 @@ function endPtr(e,cancel){
   if(!cancel&&!p.moved&&ptrs.size===0&&p.target&&p.target.closest){const te=p.target.closest('.tile');if(te)tap(S.tiles[+te.dataset.id])}
 }
 stage.addEventListener('pointerup',e=>endPtr(e,false));stage.addEventListener('pointercancel',e=>endPtr(e,true));
-stage.addEventListener('wheel',e=>{e.preventDefault();cam.tzoom=Math.max(.5,Math.min(2.2,cam.tzoom*(e.deltaY<0?1.08:.92)));fit()},{passive:false});
+stage.addEventListener('wheel',e=>{e.preventDefault();cam.tzoom=Math.max(.5,Math.min(1,cam.tzoom*(e.deltaY<0?1.08:.92)));fit()},{passive:false});
 $('#bUndo').onclick=undo;$('#bHint').onclick=hint;$('#bShuf').onclick=()=>shuffle(false);$('#bView').onclick=resetView;$('#bNew').onclick=()=>newBoard();
 $('#bMenu').onclick=openPanel;$('#pClose').onclick=closePanel;$('#wNext').onclick=()=>newGame();
 $('#surprise').onclick=()=>{randomLook();closePanel();newBoard()};
@@ -703,8 +728,12 @@ function loop(now){
   cam.yaw+=(cam.tyaw-cam.yaw)*k;cam.tilt+=(cam.ttilt-cam.tilt)*k;cam.scale+=(cam.tscale-cam.scale)*k2;
   cam.ox+=(cam.tox-cam.ox)*k2;cam.oy+=(cam.toy-cam.oy)*k2;
   const sw=dragging?0:1,yaw=cam.yaw+Math.sin(now/3200)*1.2*sw,tilt=cam.tilt+Math.sin(now/4300)*.8*sw;
-  const tr=tilt*Math.PI/180,lift=((S.rem||S.bounds).zmax+1)*D,top=cam.baseTop+lift*Math.sin(tr)*cam.scale/2,s=cam.scale||1;
-  camEl.style.top=top+'px';stage.style.perspectiveOrigin='50% '+top+'px';
+  const s=cam.scale||1;
+  if(S.tiles.some(t=>t.alive)){
+    const a=viewArea(),b=projBounds(yaw,tilt,s,cam.ox,cam.oy);
+    const left=a.cx-(b.x0+b.x1)/2,top=a.cy-(b.y0+b.y1)/2;
+    camEl.style.left=left+'px';camEl.style.top=top+'px';stage.style.perspectiveOrigin=left+'px '+top+'px';
+  }
   boardEl.style.transform=`rotateX(${tilt}deg) rotateZ(${yaw}deg) scale3d(${s},${s},${s}) translate3d(${-cam.ox}px,${-cam.oy}px,0)`;
   if(bgMode&&now-lastBg>30){lastBg=now;bgG.setTransform(bgScale,0,0,bgScale,0,0);bgG.clearRect(0,0,VW,VH);bgG.globalAlpha=1;bgG.globalCompositeOperation='source-over';BGS[bgMode].draw(bgG,now,VW,VH)}
   drawFx();
